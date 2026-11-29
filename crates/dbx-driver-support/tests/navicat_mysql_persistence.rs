@@ -139,7 +139,7 @@ async fn stateless_requests_persist_insert_and_update_with_autocommit_off() {
             tokio::spawn(php_request(stream, socket));
         }
     });
-    let endpoint = NavicatMysqlEndpoint::new(&url, "localhost", 3306, "", "", None, 10).unwrap();
+    let endpoint = NavicatMysqlEndpoint::new(&url, "localhost", 3306, "", "", None, 10, 10).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let bridge = tokio::spawn(serve(listener, endpoint));

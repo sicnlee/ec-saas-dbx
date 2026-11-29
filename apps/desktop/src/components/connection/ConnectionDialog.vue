@@ -50,7 +50,6 @@ import type { MqAdminConfig, MqAuth, MqSystemKind } from "@/types/mq";
 import type { MqttConnectionConfig } from "@/types/mqtt";
 import type { NacosAdminConfig, NacosApiPlane, NacosAuthConfig, NacosImplementation, NacosMetricsMode, NacosNamespaceInfo, NacosRNacosConsoleAuth, NacosVersionMode } from "@/types/nacos";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { detachTunnelProfileLayer, tunnelProfileReferenceLayer, tunnelProfileSummary } from "@/lib/connection/tunnelProfiles";
 import { insertSqliteRemoteTransportLayer, isSqliteRemoteTransportLayerType, sqliteRemoteTransportError } from "@/lib/connection/sqliteRemoteTransport";
@@ -663,7 +662,7 @@ function normalizeHttpTunnel(layer: Partial<HttpTunnelConfig>): HttpTunnelConfig
     enabled: layer.enabled !== false,
     url: layer.url || "",
     token: layer.token || "",
-    protocol: layer.protocol === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp",
+    protocol: layer.protocol === "navicat_mysql" ? "navicat_mysql" : layer.protocol === "sqlyog_mysql" ? "sqlyog_mysql" : "dbx_tcp",
     connect_timeout_secs: Number(layer.connect_timeout_secs) || 10,
     profile_id: layer.profile_id || undefined,
   };
@@ -6990,9 +6989,9 @@ function updateSelectedProxyType(value: unknown) {
 function updateSelectedHttpTunnelProtocol(value: unknown) {
   const layer = selectedHttpTunnelLayer.value;
   if (!layer) return;
-  layer.protocol = String(value) === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp";
-  if (layer.protocol === "navicat_mysql") layer.token = "";
-  if (layer.protocol === "navicat_mysql" && layer.url.trim()) {
+  layer.protocol = String(value) === "navicat_mysql" ? "navicat_mysql" : String(value) === "sqlyog_mysql" ? "sqlyog_mysql" : "dbx_tcp";
+  if (layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql") layer.token = "";
+  if ((layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql") && layer.url.trim()) {
     try {
       const url = new URL(layer.url.trim());
       if (url.pathname.endsWith("/")) {
@@ -7153,17 +7152,6 @@ function startSavedConnection(config: ConnectionConfig) {
     .connect(config)
     .then(() => {
       emit("connectSucceeded", config.name);
-      // Plugin connections have no default query tab: opening the workbench is
-      // the same path a sidebar activation would take (openConnectionQuery).
-      // Without it, "save and connect" only connects but never opens a window.
-      if (config.db_type === "plugin") {
-        const queryStore = useQueryStore();
-        void queryStore.openPluginConnection(config.id).catch((e: any) => {
-          const message = String(e?.message || e);
-          if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
-          toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
-        });
-      }
     })
     .catch((e: any) => {
       const message = String(e?.message || e);
@@ -8313,17 +8301,17 @@ function openExternalUrl(url: string) {
                         </p>
                       </div>
                     </div>
-                    <div v-if="form.db_type === 'duckdb' || form.db_type === 'sqlserver'" class="grid grid-cols-4 items-start gap-4">
+                    <div v-if="form.db_type === 'duckdb'" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.initScript") }}</Label>
                       <div class="col-span-3 space-y-1">
                         <textarea
                           v-model="form.init_script"
                           class="flex min-h-[76px] w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                          :placeholder="form.db_type === 'sqlserver' ? t('connection.initScriptPlaceholderSqlServer') : t('connection.initScriptPlaceholder')"
+                          :placeholder="t('connection.initScriptPlaceholder')"
                           spellcheck="false"
                         />
                         <p class="text-xs text-muted-foreground">
-                          {{ form.db_type === "sqlserver" ? t("connection.initScriptHintSqlServer") : t("connection.initScriptHint") }}
+                          {{ t("connection.initScriptHint") }}
                         </p>
                       </div>
                     </div>
@@ -11506,6 +11494,7 @@ function openExternalUrl(url: string) {
                           <SelectContent>
                             <SelectItem value="dbx_tcp">{{ t("connection.httpTunnelProtocolDbx") }}</SelectItem>
                             <SelectItem v-if="form.db_type === 'mysql'" value="navicat_mysql">{{ t("connection.httpTunnelProtocolNavicat") }}</SelectItem>
+                            <SelectItem v-if="form.db_type === 'mysql'" value="sqlyog_mysql">{{ t("connection.httpTunnelProtocolSqulyog") }}</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -11516,7 +11505,7 @@ function openExternalUrl(url: string) {
                         <Input
                           v-model="selectedHttpTunnelLayer!.url"
                           class="w-full min-w-0"
-                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : 'https://dbx.example.com/dbx_tunnel.php'"
+                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql' ? 'https://example.com/tunnel.php' : 'https://dbx.example.com/dbx_tunnel.php'"
                           :disabled="selectedHttpTunnelLayer!.enabled === false"
                         />
                       </div>
@@ -11524,7 +11513,10 @@ function openExternalUrl(url: string) {
                     <div v-if="selectedHttpTunnelLayer!.protocol === 'navicat_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
                       {{ t("connection.httpTunnelNavicatHint") }}
                     </div>
-                    <div v-if="selectedHttpTunnelLayer!.protocol !== 'navicat_mysql'" class="grid min-w-0 grid-cols-4 items-center gap-4">
+                    <div v-if="selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
+                      {{ t("connection.httpTunnelSqulyogHint") }}
+                    </div>
+                    <div v-if="selectedHttpTunnelLayer!.protocol !== 'navicat_mysql' && selectedHttpTunnelLayer!.protocol !== 'sqlyog_mysql'" class="grid min-w-0 grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.httpTunnelToken") }}</Label>
                       <div class="col-span-3 min-w-0">
                         <PasswordInput v-model="selectedHttpTunnelLayer!.token" class="w-full min-w-0" :placeholder="t('connection.httpTunnelTokenPlaceholder')" :disabled="selectedHttpTunnelLayer!.enabled === false" />
