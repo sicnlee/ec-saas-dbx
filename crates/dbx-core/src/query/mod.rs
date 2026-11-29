@@ -5305,6 +5305,19 @@ fn mysql_non_result_pipeline_enabled(
     statement_count > 1 && !continue_on_error && mode == crate::connection::MysqlMode::Normal
 }
 
+/// Stateless Navicat/SQLyog HTTP tunnels run each COM_QUERY as a separate HTTP
+/// request and the gateway executes only the first statement of a `q[]` entry.
+/// Piping several statements into one wire command would silently drop all but
+/// the first, so every statement must keep its own request on these tunnels.
+fn mysql_non_result_pipeline_enabled_for_pool(
+    stateless_http_tunnel: bool,
+    statement_count: usize,
+    continue_on_error: bool,
+    mode: crate::connection::MysqlMode,
+) -> bool {
+    !stateless_http_tunnel && mysql_non_result_pipeline_enabled(statement_count, continue_on_error, mode)
+}
+
 async fn execute_mysql_batch_statements<E>(
     executor: &mut E,
     statements: &[String],
@@ -5631,8 +5644,12 @@ async fn execute_multi_mysql(
     let bare = mode == crate::connection::MysqlMode::Bare;
     let max_rows = options.max_rows;
     let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
-    let pipeline_non_result_statements =
-        mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode);
+    let pipeline_non_result_statements = mysql_non_result_pipeline_enabled_for_pool(
+        pool.is_stateless_http_tunnel(),
+        statements.len(),
+        options.continue_on_error,
+        mode,
+    );
     let checkout_started_at = std::time::Instant::now();
     let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
         pool,
@@ -5734,7 +5751,15 @@ async fn execute_multi_mysql(
             && results.iter().all(|result| !result.execution_error && !result.result.truncated)
             && db::mysql::last_ok_ends_response(&conn);
         let rollback_started_at = std::time::Instant::now();
-        let transaction = if tab_scoped {
+        let transaction = if pool.is_stateless_http_tunnel() {
+            // Every statement already ran in its own HTTP request with
+            // autocommit forced on by the local bridge, so there is no session
+            // transaction to settle. A cleanup `ROLLBACK` is rejected by the
+            // stateless bridge with ERROR 1235, which would surface below as a
+            // misleading MYSQL_CLIENT_SESSION_LOST even though all statements
+            // succeeded.
+            Ok(MysqlAutoCommitTransaction::None)
+        } else if tab_scoped {
             settle_mysql_auto_commit_transaction(
                 state,
                 pool_key,
@@ -12074,6 +12099,31 @@ for line in sys.stdin:
         assert!(mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Normal));
         assert!(!mysql_non_result_pipeline_enabled(2, true, crate::connection::MysqlMode::Normal));
         assert!(!mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Bare));
+    }
+
+    #[test]
+    fn stateless_http_tunnel_never_pipelines_statements() {
+        // Regression: pipelining multiple statements into one wire command makes
+        // the stateless Navicat/SQLyog gateway execute only the first one.
+        assert!(!mysql_non_result_pipeline_enabled_for_pool(
+            true,
+            3,
+            false,
+            crate::connection::MysqlMode::Normal,
+        ));
+        // Regular pools keep the existing one-round-trip optimization.
+        assert!(mysql_non_result_pipeline_enabled_for_pool(
+            false,
+            2,
+            false,
+            crate::connection::MysqlMode::Normal,
+        ));
+        assert!(!mysql_non_result_pipeline_enabled_for_pool(
+            false,
+            2,
+            true,
+            crate::connection::MysqlMode::Normal,
+        ));
     }
 
     #[tokio::test]

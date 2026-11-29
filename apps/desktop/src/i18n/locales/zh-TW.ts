@@ -4246,7 +4246,7 @@ export default withEnglishFallback({
     exportEncrypted: "加密匯出",
     exportUnencrypted: "不加密匯出",
     unencryptedWarningTitle: "確認不加密匯出？",
-    unencryptedWarningDescription: "未加密的設定檔可能包含資料庫密碼、SSH Tunnel 等敏感資訊。任何能存取該檔案的人都可能讀取這些憑據。僅建議在可信任環境中用於臨時遷移。",
+    unencryptedWarningDescription: "未加密的設定檔將以明文包含資料庫密碼、SSH Tunnel 憑據以及已儲存的查詢 SQL。任何能存取該檔案的人都可以讀取這些敏感資訊。僅建議在可信任環境中用於臨時遷移。",
     confirmUnencryptedExport: "仍然不加密匯出",
     decryptImport: "解密",
     wrongPassphrase: "加密密碼錯誤或檔案已損壞",

@@ -313,6 +313,18 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     applyLibrary(await api.loadSavedSqlLibrary());
   }
 
+  /** Persist saved SQL restored from a connection-config import, then sync memory. */
+  async function importSavedSqlLibrary(library: SavedSqlLibrary): Promise<{ folders: number; files: number }> {
+    await initFromStorage();
+    const folders = library.folders ?? [];
+    const files = library.files ?? [];
+    // Folders first: files reference folder IDs that must already exist.
+    for (const folder of folders) await api.saveSavedSqlFolder(folder);
+    for (const file of files) await api.saveSavedSqlFile(file);
+    if (folders.length || files.length) await reloadFromStorage();
+    return { folders: folders.length, files: files.length };
+  }
+
   function listFolders(connectionId: string) {
     return listChildFolders(connectionId);
   }
@@ -1235,6 +1247,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     initFromStorage,
     refreshFromStorage,
     reloadFromStorage,
+    importSavedSqlLibrary,
     listFolders,
     listChildFolders,
     listFiles,

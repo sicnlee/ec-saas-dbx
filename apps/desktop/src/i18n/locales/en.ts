@@ -4721,7 +4721,7 @@ export default {
     exportEncrypted: "Export encrypted",
     exportUnencrypted: "Export without encryption",
     unencryptedWarningTitle: "Export without encryption?",
-    unencryptedWarningDescription: "An unencrypted configuration file may contain database passwords, SSH Tunnel credentials, and other sensitive information. Anyone who can access the file may read these credentials. Use this only for temporary migration in a trusted environment.",
+    unencryptedWarningDescription: "An unencrypted configuration file will contain database passwords, SSH Tunnel credentials, and saved query SQL in plain text. Anyone who can access the file can read these secrets. Use this only for temporary migration in a trusted environment.",
     confirmUnencryptedExport: "Export without encryption",
     decryptImport: "Decrypt",
     wrongPassphrase: "Wrong passphrase or corrupted file",

@@ -4644,7 +4644,7 @@ export default withEnglishFallback({
     exportEncrypted: "加密导出",
     exportUnencrypted: "不加密导出",
     unencryptedWarningTitle: "确认不加密导出？",
-    unencryptedWarningDescription: "未加密的配置文件可能包含数据库密码、SSH Tunnel 等敏感信息。任何能够访问该文件的人都可能读取这些凭据。仅建议在可信环境下用于临时迁移。",
+    unencryptedWarningDescription: "未加密的配置文件将以明文包含数据库密码、SSH Tunnel 凭据以及已保存的查询 SQL。任何能够访问该文件的人都可以读取这些敏感信息。仅建议在可信环境下用于临时迁移。",
     confirmUnencryptedExport: "仍然不加密导出",
     decryptImport: "解密",
     wrongPassphrase: "密码短语错误或文件已损坏",

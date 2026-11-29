@@ -1,4 +1,4 @@
-import type { ConnectionConfig, SidebarLayout, TunnelProfile } from "@/types/database";
+import type { ConnectionConfig, SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SidebarLayout, TunnelProfile } from "@/types/database";
 import { filterSidebarLayoutByConnectionIds as filterLayoutByConnectionIds, remapSidebarLayoutConnectionIds } from "@/lib/sidebar/sidebarLayout";
 import { buildOracleTnsConnectionString, parseOracleTnsConnectionString } from "@/lib/connection/oracleTnsConnection";
 
@@ -8,6 +8,8 @@ export interface ConnectionConfigBundle {
   connections: ConnectionConfig[];
   layout?: SidebarLayout;
   tunnelProfiles?: TunnelProfile[];
+  /** Saved queries bound to the exported connections. Imported back with remapped connection IDs. */
+  savedSql?: SavedSqlLibrary;
 }
 
 export interface ConnectionConfigSnapshotOptions {
@@ -154,13 +156,25 @@ function preservedOracleTnsConnectionString(connection: ConnectionConfig): strin
   return buildOracleTnsConnectionString(parsed.alias, parsed.tnsAdmin);
 }
 
-export function buildConnectionConfigBundle(connections: ConnectionConfig[], layout: SidebarLayout | null | undefined, tunnelProfiles: TunnelProfile[], selectedIds?: Iterable<string>): ConnectionConfigBundle {
+/** Keep only saved SQL rows whose connection is in the selected set. */
+export function filterSavedSqlByConnectionIds(library: SavedSqlLibrary | null | undefined, selectedIds: Iterable<string>): SavedSqlLibrary | undefined {
+  if (!library) return undefined;
+  const selected = selectedConnectionIdSet(selectedIds) ?? new Set<string>();
+  if (!selected.size) return { folders: [], files: [] };
+  return {
+    folders: (library.folders ?? []).filter((folder) => selected.has(folder.connectionId)),
+    files: (library.files ?? []).filter((file) => selected.has(file.connectionId)),
+  };
+}
+
+export function buildConnectionConfigBundle(connections: ConnectionConfig[], layout: SidebarLayout | null | undefined, tunnelProfiles: TunnelProfile[], selectedIds?: Iterable<string>, savedSql?: SavedSqlLibrary | null): ConnectionConfigBundle {
   const selectedConnections = filterConnectionsByIds(connections, selectedIds);
   const selectedConnectionIds = selectedConnections.map((connection) => connection.id);
   return {
     connections: selectedConnections,
     layout: filterSidebarLayoutByConnectionIds(layout, selectedConnectionIds),
     tunnelProfiles: filterTunnelProfilesByIds(tunnelProfiles, referencedTunnelProfileIds(selectedConnections)),
+    savedSql: filterSavedSqlByConnectionIds(savedSql, selectedConnectionIds),
   };
 }
 
@@ -178,6 +192,7 @@ export function parseConnectionConfigObject(value: unknown): ConnectionConfigBun
     connections?: unknown;
     layout?: SidebarLayout;
     tunnelProfiles?: unknown;
+    savedSql?: unknown;
   };
 
   if (parsed.format === "dbx-config" && Array.isArray(parsed.connections)) {
@@ -189,10 +204,33 @@ export function parseConnectionConfigObject(value: unknown): ConnectionConfigBun
       connections: parsed.connections as ConnectionConfig[],
       layout: parsed.layout?.groups && parsed.layout?.order ? parsed.layout : undefined,
       tunnelProfiles: Array.isArray(parsed.tunnelProfiles) ? (parsed.tunnelProfiles as TunnelProfile[]) : undefined,
+      savedSql: parseSavedSqlLibrary(parsed.savedSql),
     };
   }
 
   return { connections: [] };
+}
+
+function parseSavedSqlLibrary(value: unknown): SavedSqlLibrary | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const library = value as { folders?: unknown; files?: unknown };
+  if (!Array.isArray(library.folders) && !Array.isArray(library.files)) return undefined;
+  return {
+    folders: (Array.isArray(library.folders) ? library.folders : []).filter(isSavedSqlFolder),
+    files: (Array.isArray(library.files) ? library.files : []).filter(isSavedSqlFile),
+  };
+}
+
+function isSavedSqlFolder(value: unknown): value is SavedSqlFolder {
+  if (!value || typeof value !== "object") return false;
+  const folder = value as Partial<SavedSqlFolder>;
+  return typeof folder.id === "string" && typeof folder.connectionId === "string" && typeof folder.name === "string";
+}
+
+function isSavedSqlFile(value: unknown): value is SavedSqlFile {
+  if (!value || typeof value !== "object") return false;
+  const file = value as Partial<SavedSqlFile>;
+  return typeof file.id === "string" && typeof file.connectionId === "string" && typeof file.name === "string" && typeof file.sql === "string";
 }
 
 export function selectConnectionConfigBundle(bundle: ConnectionConfigBundle, selectedIds?: Iterable<string>): ConnectionConfigBundle {
@@ -202,6 +240,7 @@ export function selectConnectionConfigBundle(bundle: ConnectionConfigBundle, sel
     connections: selectedConnections,
     layout: bundle.layout ? filterSidebarLayoutByConnectionIds(bundle.layout, selectedConnectionIds) : undefined,
     tunnelProfiles: filterTunnelProfilesByIds(bundle.tunnelProfiles ?? [], referencedTunnelProfileIds(selectedConnections)),
+    savedSql: filterSavedSqlByConnectionIds(bundle.savedSql, selectedConnectionIds),
   };
 }
 
@@ -279,7 +318,55 @@ export function prepareConnectionConfigImport(bundle: ConnectionConfigBundle, ex
     })),
     tunnelProfiles: Array.from(importedTunnelProfileIds, (sourceId) => ({ ...sourceProfiles.get(sourceId)!, id: profileIds.get(sourceId)! })),
     layout: bundle.layout ? filterSidebarLayoutByConnectionIds(remapSidebarLayoutConnectionIds(bundle.layout, connectionIds), connectionIds.values()) : undefined,
+    savedSql: remapSavedSqlForImport(bundle.savedSql, connectionIds, new Set(importedConnections.map((connection) => connection.id)), createId),
   };
+}
+
+/**
+ * Attach imported saved SQL to the freshly created connection IDs and mint new
+ * folder/file IDs so they cannot collide with the local library. Queries bound
+ * to a deduplicated (already existing) connection are skipped: their SQL is
+ * assumed to already live on that connection, and re-adding a default query
+ * there could violate the per-connection default-query uniqueness constraint.
+ */
+function remapSavedSqlForImport(
+  library: SavedSqlLibrary | undefined,
+  connectionIds: Map<string, string>,
+  importedConnectionIds: Set<string>,
+  createId: () => string,
+): SavedSqlLibrary | undefined {
+  if (!library) return undefined;
+
+  const folderIds = new Map<string, string>();
+  const folders: SavedSqlFolder[] = [];
+  for (const folder of library.folders ?? []) {
+    const targetConnectionId = connectionIds.get(folder.connectionId);
+    if (!targetConnectionId || !importedConnectionIds.has(targetConnectionId)) continue;
+    const newId = createId();
+    folderIds.set(folder.id, newId);
+    folders.push({ ...folder, id: newId, connectionId: targetConnectionId });
+  }
+  for (const folder of folders) {
+    folder.parentFolderId = folder.parentFolderId ? folderIds.get(folder.parentFolderId) : undefined;
+  }
+
+  const files: SavedSqlFile[] = [];
+  for (const file of library.files ?? []) {
+    const targetConnectionId = connectionIds.get(file.connectionId);
+    if (!targetConnectionId || !importedConnectionIds.has(targetConnectionId)) continue;
+    const targetFolderId = file.folderId ? folderIds.get(file.folderId) : undefined;
+    files.push({
+      ...file,
+      id: createId(),
+      connectionId: targetConnectionId,
+      folderId: targetFolderId,
+      // A single default query is allowed per connection/database scope; the
+      // imported copy is a regular saved query to avoid uniqueness clashes.
+      isDefaultQuery: false,
+    });
+  }
+
+  return { folders, files };
 }
 
 function connectionIdentity(connection: Pick<ConnectionConfig, "name" | "host" | "port">): string {

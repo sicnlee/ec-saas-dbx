@@ -120,8 +120,6 @@ import {
   parseConnectionConfigObject,
   prepareConnectionConfigImport,
   selectConnectionConfigBundle,
-  scrubConnectionForPlaintextExport,
-  scrubTunnelProfileForPlaintextExport,
   snapshotConnectionsForExport,
   type ConnectionConfigBundle,
   type ConnectionExportProtection,
@@ -12085,7 +12083,14 @@ export const useConnectionStore = defineStore("connection", () => {
       connectTimeoutSecs: () => settingsStore.editorSettings.globalConnectTimeoutSecs,
       queryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
     });
-    const exportData = buildConnectionConfigBundle(exportedConnections, sidebarLayout.value, tunnelProfileStore.profiles, selectedConnectionIds);
+    // Saved SQL is stored locally and bound by connectionId; include the
+    // selected connections' queries so a migration carries them along. SQL
+    // bodies can be lazy-loaded, so hydrate them before serializing.
+    const savedSqlStore = useSavedSqlStore();
+    await savedSqlStore.initFromStorage();
+    await savedSqlStore.ensureAllFilesLoaded();
+    const savedSql = { folders: [...savedSqlStore.folders], files: [...savedSqlStore.files] };
+    const exportData = buildConnectionConfigBundle(exportedConnections, sidebarLayout.value, tunnelProfileStore.profiles, selectedConnectionIds, savedSql);
     const json = JSON.stringify(exportData);
     let content: string;
     if (protection.mode === "encrypted") {
@@ -12093,12 +12098,10 @@ export const useConnectionStore = defineStore("connection", () => {
       const payload = await encryptConfig(json, protection.passphrase);
       content = JSON.stringify(payload, null, 2);
     } else {
-      const scrubbedData = {
-        ...exportData,
-        connections: exportData.connections.map(scrubConnectionForPlaintextExport),
-        tunnelProfiles: exportData.tunnelProfiles?.map(scrubTunnelProfileForPlaintextExport),
-      };
-      content = JSON.stringify(scrubbedData, null, 2);
+      // The user opted to keep credentials (including plaintext passwords) in
+      // unencrypted exports so a connection stays usable after import. The
+      // confirmation dialog warns that the file contains secrets.
+      content = JSON.stringify(exportData, null, 2);
     }
 
     if (isTauriRuntime()) {
@@ -12422,6 +12425,11 @@ export const useConnectionStore = defineStore("connection", () => {
       await importedTunnelProfileStore.saveProfiles([...importedTunnelProfileStore.profiles, ...imported.tunnelProfiles]);
     }
     for (const connection of imported.connections) await addConnection(normalizeConnection(connection));
+    // Restore saved SQL last: connection IDs have been remapped above, and the
+    // queries were rewritten to the same IDs by prepareConnectionConfigImport.
+    if (imported.savedSql && (imported.savedSql.folders.length || imported.savedSql.files.length)) {
+      await savedSqlStore.importSavedSqlLibrary(imported.savedSql);
+    }
     return { count: imported.connections.length, layout: imported.layout };
   }
 

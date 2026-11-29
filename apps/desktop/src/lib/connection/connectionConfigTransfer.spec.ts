@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectionConfig, SidebarLayout, TunnelProfile } from "@/types/database";
-import { buildConnectionConfigBundle, parseConnectionConfigObject, prepareConnectionConfigImport, scrubConnectionForPlaintextExport, scrubTunnelProfileForPlaintextExport, selectConnectionConfigBundle, snapshotConnectionsForExport } from "./connectionConfigTransfer";
+import type { ConnectionConfig, SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SidebarLayout, TunnelProfile } from "@/types/database";
+import { buildConnectionConfigBundle, parseConnectionConfigObject, prepareConnectionConfigImport, scrubConnectionForPlaintextExport, scrubTunnelProfileForPlaintextExport, selectConnectionConfigBundle, snapshotConnectionsForExport, type ConnectionConfigBundle } from "./connectionConfigTransfer";
 
 function conn(id: string, name: string, extras: Partial<ConnectionConfig> = {}): ConnectionConfig {
   return {
@@ -185,5 +185,111 @@ describe("connectionConfigTransfer", () => {
     expect(selected.connections.map((connection) => connection.id)).toEqual(["a", "c"]);
     expect(preview.connections).toHaveLength(3);
     expect(selected.layout?.order.some((entry) => entry.type === "connection" && entry.id === "d")).toBe(false);
+  });
+});
+
+function savedSqlFile(id: string, connectionId: string, extras: Partial<SavedSqlFile> = {}): SavedSqlFile {
+  return {
+    id,
+    connectionId,
+    name: `${id}.sql`,
+    database: "db",
+    sql: `SELECT '${id}'`,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...extras,
+  };
+}
+
+function savedSqlFolder(id: string, connectionId: string, extras: Partial<SavedSqlFolder> = {}): SavedSqlFolder {
+  return {
+    id,
+    connectionId,
+    name: id,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...extras,
+  };
+}
+
+describe("connection export with saved SQL", () => {
+  const library: SavedSqlLibrary = {
+    folders: [
+      savedSqlFolder("f-a", "a"),
+      savedSqlFolder("f-b", "b"),
+      savedSqlFolder("f-a-child", "a", { parentFolderId: "f-a" }),
+    ],
+    files: [
+      savedSqlFile("q-a", "a", { folderId: "f-a" }),
+      savedSqlFile("q-b", "b", { folderId: "f-b" }),
+      savedSqlFile("q-a-child", "a", { folderId: "f-a-child" }),
+    ],
+  };
+
+  it("includes only saved SQL of selected connections in the bundle", () => {
+    const bundle = buildConnectionConfigBundle([conn("a", "A"), conn("b", "B")], null, [], ["a"], library);
+    expect(bundle.savedSql?.files.map((file) => file.id)).toEqual(["q-a", "q-a-child"]);
+    expect(bundle.savedSql?.folders.map((folder) => folder.id)).toEqual(["f-a", "f-a-child"]);
+  });
+
+  it("parses saved SQL back from a serialized bundle", () => {
+    const bundle = buildConnectionConfigBundle([conn("a", "A"), conn("b", "B")], null, [], undefined, library);
+    const parsed = parseConnectionConfigObject(JSON.parse(JSON.stringify(bundle)));
+    expect(parsed.savedSql?.files).toHaveLength(3);
+    expect(parsed.savedSql?.folders).toHaveLength(3);
+  });
+
+  it("ignores malformed saved SQL entries", () => {
+    const parsed = parseConnectionConfigObject({
+      connections: [conn("a", "A")],
+      savedSql: {
+        folders: [savedSqlFolder("ok", "a"), { id: "bad" }],
+        files: [savedSqlFile("q-ok", "a"), { name: "no-id" }],
+      },
+    });
+    expect(parsed.savedSql?.folders).toHaveLength(1);
+    expect(parsed.savedSql?.files).toHaveLength(1);
+  });
+
+  it("remaps saved SQL connection IDs on import and mints new folder/file IDs", () => {
+    const preview: ConnectionConfigBundle = {
+      connections: [conn("a", "A"), conn("b", "B")],
+      savedSql: library,
+    };
+    let n = 0;
+    const createId = () => `new-${++n}`;
+    const imported = prepareConnectionConfigImport(preview, [], [], createId);
+    const newAId = imported.connections.find((c) => c.name === "A")!.id;
+    const newBId = imported.connections.find((c) => c.name === "B")!.id;
+
+    // New IDs are minted so nothing collides with the local library.
+    expect(imported.savedSql?.files.every((file) => file.id.startsWith("new-"))).toBe(true);
+    expect(imported.savedSql?.folders.every((folder) => folder.id.startsWith("new-"))).toBe(true);
+
+    // Queries point at the freshly created connection IDs.
+    const byId = new Map(imported.savedSql!.files.map((file) => [file.name, file]));
+    expect(byId.get("q-a.sql")?.connectionId).toBe(newAId);
+    expect(byId.get("q-b.sql")?.connectionId).toBe(newBId);
+
+    // Folder parent/child references survive the remap.
+    const child = imported.savedSql!.files.find((file) => file.name === "q-a-child.sql")!;
+    const parentFolder = imported.savedSql!.folders.find((folder) => folder.name === "f-a")!;
+    expect(child.folderId).not.toBe("f-a-child");
+    const childFolder = imported.savedSql!.folders.find((folder) => folder.name === "f-a-child")!;
+    expect(childFolder.parentFolderId).toBe(parentFolder.id);
+
+    // Default-query flag is cleared to avoid per-connection uniqueness clashes.
+    expect(imported.savedSql?.files.every((file) => !file.isDefaultQuery)).toBe(true);
+  });
+
+  it("skips saved SQL for deduplicated (already existing) connections", () => {
+    const preview: ConnectionConfigBundle = {
+      connections: [conn("a", "A")],
+      savedSql: { folders: [], files: [savedSqlFile("q-a", "a")] },
+    };
+    let n = 0;
+    const imported = prepareConnectionConfigImport(preview, [conn("existing", "A")], [], () => `new-${++n}`);
+    expect(imported.connections).toHaveLength(0);
+    expect(imported.savedSql?.files).toHaveLength(0);
   });
 });
